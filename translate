@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODEL="${OLLAMA_TRANSLATE_MODEL:-translategemma}"
+
+[[ $# -ge 3 && "$2" == "to" ]] || exit 2
+src="$1"; tgt="$3"; shift 3
+
+TEXT="$( [[ $# -gt 0 && -n "${*//[[:space:]]/}" ]] && printf "%s" "$*" || cat )"
+
+map="$(osascript -l JavaScript -e '
+function run(argv) {
+  ObjC.import("Foundation");
+  const en = $.NSLocale.localeWithLocaleIdentifier("en");
+  const codes = $.NSLocale.ISOLanguageCodes;
+
+  function norm(s) {
+    return ("" + s).normalize("NFKD").toLowerCase().replace(/[\\u0300-\\u036f]/g, "").trim();
+  }
+
+  function resolve(x) {
+    const direct = en.displayNameForKeyValue($.NSLocaleLanguageCode, $(x));
+    if (direct) return { code: x, name: direct.js };
+
+    const q = norm(x);
+    for (let i = 0, n = codes.count; i < n; i++) {
+      const code = codes.objectAtIndex(i);
+      const name = en.displayNameForKeyValue($.NSLocaleLanguageCode, code);
+      if (name && norm(name.js) === q) return { code: code.js, name: name.js };
+    }
+    return null;
+  }
+
+  const a = resolve(argv[0]);
+  const b = resolve(argv[1]);
+  if (!a) throw new Error("Unknown language: " + argv[0]);
+  if (!b) throw new Error("Unknown language: " + argv[1]);
+
+  return [a.code, a.name, b.code, b.name].join("\\t");
+}
+' "$src" "$tgt")"
+
+IFS=$'\t' read -r SRC_CODE SRC_LANG TGT_CODE TGT_LANG <<<"$map"
+
+cat <<EOF | ollama run "$MODEL"
+You are a professional ${SRC_LANG} (${SRC_CODE}) to ${TGT_LANG} (${TGT_CODE}) translator. Your goal is to accurately convey the meaning and nuances of the original ${SRC_LANG} text while adhering to ${TGT_LANG} grammar, vocabulary, and cultural sensitivities.
+Produce only the ${TGT_LANG} translation, without any additional explanations or commentary. Please translate the following ${SRC_LANG} text into ${TGT_LANG}:
+
+
+${TEXT}
+EOF
